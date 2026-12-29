@@ -16,8 +16,12 @@
     "html_handling": "none"
   },
   "vars": {
-    "SITE_URL": "https://asyaemlak.net"
+    "SITE_URL": "https://asyaemlak.net",
+    "MAIL_FROM": "sifre@asyaemlak.net"
   },
+  "send_email": [
+    { "name": "EMAIL", "allowed_sender_addresses": ["sifre@asyaemlak.net"] }
+  ],
   "d1_databases": [
     {
       "binding": "DB",

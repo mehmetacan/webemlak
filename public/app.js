@@ -581,11 +581,40 @@ function contact() {
    ${he ? `<iframe class="mp2" title="Asya Emlak konumu" loading="lazy" referrerpolicy="no-referrer-when-downgrade" src="${esc(he)}"></iframe>` : ''}</div></div>`;
 }
 
+// ---------- Şifremi unuttum ----------
+// /sifre: bağlantı isteme formu · /sifre#ANAHTAR: e-postadaki bağlantı, yeni şifre formu
+function sifre() {
+  const anahtar = location.hash.slice(1);
+  const kutu = (bas, alt, ic) => { $('#app').innerHTML = `<div class="wz"><h2>${bas}</h2><p class="mu" style="margin:0 0 6px">${alt}</p>${ic}</div>`; };
+  const form = (gonder) => {
+    $('#sff').onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = e.target.querySelector('button'), d = Object.fromEntries(new FormData(e.target));
+      $('#sfe').textContent = ''; btn.disabled = true;
+      try { await gonder(d); } catch (x) { if ($('#sfe')) $('#sfe').textContent = x.message; btn.disabled = false; }
+    };
+  };
+  if (!anahtar) {
+    kutu('Şifremi unuttum', 'Hesabınızın e-posta adresini yazın; size yeni şifre belirleme bağlantısı gönderelim.', '<form id="sff" class="pn" style="margin-top:14px"><div class="fld"><span>E-posta</span><input name="mail" type="email" autocomplete="username" required></div><div class="err" id="sfe" role="alert"></div><button class="pr" style="width:100%;padding:14px;font-size:16px;margin-top:6px">Bağlantı gönder</button><p style="margin:14px 0 0;text-align:center"><a href="/giris">Girişe dön</a></p></form>');
+    form(async (d) => {
+      await api('/forgot', { method: 'POST', body: d });
+      kutu('E-postanızı kontrol edin', 'Bu adres kayıtlıysa birkaç dakika içinde bir bağlantı gelecek. Bağlantı 30 dakika geçerlidir. Gelmezse spam klasörüne de bakın.', '<div class="pn" style="margin-top:14px"><a href="/giris">Girişe dön</a></div>');
+    });
+    return;
+  }
+  kutu('Yeni şifre belirle', 'En az 8 karakter. Kaydettiğinizde tüm cihazlardaki oturumlarınız kapanır.', '<form id="sff" class="pn" style="margin-top:14px"><div class="fld"><span>Yeni şifre</span><input name="yeni" type="password" autocomplete="new-password" minlength="8" required></div><div class="fld"><span>Yeni şifre (tekrar)</span><input name="yeni2" type="password" autocomplete="new-password" minlength="8" required></div><div class="err" id="sfe" role="alert"></div><button class="pr" style="width:100%;padding:14px;font-size:16px;margin-top:6px">Şifreyi kaydet</button><p style="margin:14px 0 0;text-align:center"><a href="/sifre">Yeni bağlantı iste</a></p></form>');
+  form(async (d) => {
+    if (d.yeni !== d.yeni2) throw new Error('Yeni şifreler aynı değil.');
+    await api('/reset', { method: 'POST', body: { anahtar, yeni: d.yeni } });
+    me = null; toast('Şifreniz değişti. Yeni şifrenizle giriş yapın.'); go('/giris', true);
+  });
+}
+
 // ---------- Giriş / kurulum / hesap ----------
 function giris() {
   if (me) return go(girisSonrasi(), true);
   const kur = kurulum;
-  $('#app').innerHTML = `<div class="wz"><h2>${kur ? 'İlk kurulum' : 'Ekip girişi'}</h2><p class="mu" style="margin:0 0 6px">${kur ? 'Henüz hiç kullanıcı yok. Yönetici hesabınızı oluşturun. Bu formu yalnızca bir kez görürsünüz.' : 'Portföyü görmek, ilan eklemek ve müşterilere göndermek için giriş yapın.'}</p><form id="lgf" class="pn" style="margin-top:14px">${kur ? `<div class="fld"><span>Kurulum kodu</span><input name="kod" autocomplete="off" required></div><div class="fld"><span>Ad soyad</span><input name="ad" autocomplete="name" required></div><div class="fld"><span>Telefon</span><input name="tel" type="tel" autocomplete="tel" placeholder="05xx xxx xx xx"></div>` : ''}<div class="fld"><span>E-posta</span><input name="mail" type="email" autocomplete="${kur ? 'email' : 'username'}" required></div><div class="fld"><span>Şifre</span><input name="sifre" type="password" autocomplete="${kur ? 'new-password' : 'current-password'}" minlength="${kur ? 8 : 1}" required></div>${kur ? '<div class="fld"><span>Şifre (tekrar)</span><input name="sifre2" type="password" autocomplete="new-password" minlength="8" required></div><p class="mu">En az 8 karakter. Şifreniz sunucuda geri çözülemeyecek şekilde (özetlenerek) saklanır.</p>' : ''}<div class="err" id="lge" role="alert"></div><button class="pr" style="width:100%;padding:14px;font-size:16px;margin-top:6px">${kur ? 'Yönetici hesabını oluştur' : 'Giriş yap'}</button></form></div>`;
+  $('#app').innerHTML = `<div class="wz"><h2>${kur ? 'İlk kurulum' : 'Ekip girişi'}</h2><p class="mu" style="margin:0 0 6px">${kur ? 'Henüz hiç kullanıcı yok. Yönetici hesabınızı oluşturun. Bu formu yalnızca bir kez görürsünüz.' : 'Portföyü görmek, ilan eklemek ve müşterilere göndermek için giriş yapın.'}</p><form id="lgf" class="pn" style="margin-top:14px">${kur ? `<div class="fld"><span>Kurulum kodu</span><input name="kod" autocomplete="off" required></div><div class="fld"><span>Ad soyad</span><input name="ad" autocomplete="name" required></div><div class="fld"><span>Telefon</span><input name="tel" type="tel" autocomplete="tel" placeholder="05xx xxx xx xx"></div>` : ''}<div class="fld"><span>E-posta</span><input name="mail" type="email" autocomplete="${kur ? 'email' : 'username'}" required></div><div class="fld"><span>Şifre</span><input name="sifre" type="password" autocomplete="${kur ? 'new-password' : 'current-password'}" minlength="${kur ? 8 : 1}" required></div>${kur ? '<div class="fld"><span>Şifre (tekrar)</span><input name="sifre2" type="password" autocomplete="new-password" minlength="8" required></div><p class="mu">En az 8 karakter. Şifreniz sunucuda geri çözülemeyecek şekilde (özetlenerek) saklanır.</p>' : ''}<div class="err" id="lge" role="alert"></div><button class="pr" style="width:100%;padding:14px;font-size:16px;margin-top:6px">${kur ? 'Yönetici hesabını oluştur' : 'Giriş yap'}</button>${kur ? '' : '<p style="margin:14px 0 0;text-align:center"><a href="/sifre">Şifremi unuttum</a></p>'}</form></div>`;
   $('#lgf').onsubmit = async (e) => {
     e.preventDefault();
     const d = Object.fromEntries(new FormData(e.target)), btn = e.target.querySelector('button');
@@ -1065,7 +1094,7 @@ const fromHash = (h) => { h = String(h).replace(/^#/, ''); const m = /^ilan-(\d+
 let cur = pathOf();
 function go(p, replace = false) {
   p = String(p); if (p.startsWith('#')) p = fromHash(p);
-  if (p !== location.pathname + location.search) { try { history[replace ? 'replaceState' : 'pushState'](null, '', p); } catch {} }
+  if (p !== location.pathname + location.search + location.hash) { try { history[replace ? 'replaceState' : 'pushState'](null, '', p); } catch {} }
   cur = pathOf(); route(); scrollTo(0, 0);
 }
 function route() {
@@ -1088,6 +1117,7 @@ function route() {
   else if (h === '/hakkimizda') { setTitle('Hakkımızda'); about(); }
   else if (h === '/iletisim') { setTitle('İletişim'); contact(); }
   else if (h === '/giris') { setTitle('Ekip girişi'); giris(); }
+  else if (h === '/sifre') { setTitle('Şifre sıfırlama'); sifre(); }
   else if (h === '/hesap') { setTitle('Hesabım'); hesap(); }
   else if (h === '/') home();
   else { setTitle('Sayfa bulunamadı'); errBox('Aradığınız sayfa bulunamadı.'); }

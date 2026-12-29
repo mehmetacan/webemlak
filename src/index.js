@@ -300,8 +300,34 @@ async function sharedListing(env, token) {
   return { p, row };
 }
 
+// ---------- Şifre sıfırlama ----------
+const SIFIRLAMA_DK = 30;
+
+// Yanıt beklemeden arka planda çalışır: adresin kayıtlı olup olmadığı ne yanıttan ne de süresinden anlaşılır.
+async function sifirlamaGonder(env, url, mail) {
+  const u = await env.DB.prepare('SELECT id, ad, mail FROM users WHERE mail = ? AND aktif = 1').bind(mail).first();
+  if (!u) return;
+  const key = `s:${u.id}`;
+  if (await tooManyAttempts(env, key)) return;
+  await noteFailure(env, key);
+  const token = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM sifre_sifirlama WHERE bitis < ?').bind(now()),
+    env.DB.prepare('INSERT INTO sifre_sifirlama (token_hash, user_id, bitis) VALUES (?, ?, ?)').bind(await sha256(token), u.id, now() + SIFIRLAMA_DK * 60),
+  ]);
+  // Anahtar # sonrasında: tarayıcı bu kısmı sunuculara ve başka sitelere göndermez
+  const link = `${baseUrl(env, url)}/sifre#${token}`;
+  await env.EMAIL.send({
+    to: u.mail,
+    from: { email: env.MAIL_FROM, name: SITE_NAME },
+    subject: 'Asya Emlak şifre sıfırlama',
+    text: `Merhaba ${u.ad},\n\nAsya Emlak hesabınız için şifre sıfırlama istendi. Yeni şifrenizi belirlemek için bağlantıyı açın:\n\n${link}\n\nBağlantı ${SIFIRLAMA_DK} dakika geçerlidir ve bir kez kullanılabilir. Bu isteği siz yapmadıysanız bu e-postayı yok sayın; şifreniz değişmez.`,
+    html: `<p>Merhaba ${h(u.ad)},</p><p>Asya Emlak hesabınız için şifre sıfırlama istendi.</p><p><a href="${h(link)}">Yeni şifre belirle</a></p><p>Bağlantı ${SIFIRLAMA_DK} dakika geçerlidir ve bir kez kullanılabilir. Bu isteği siz yapmadıysanız bu e-postayı yok sayın; şifreniz değişmez.</p>`,
+  });
+}
+
 // ---------- API ----------
-async function api(req, env, url) {
+async function api(req, env, url, ctx) {
   const path = url.pathname.replace(/^\/api/, '');
   const method = req.method;
   const secure = url.protocol === 'https:';
@@ -370,6 +396,42 @@ async function api(req, env, url) {
     return json({ ok: true }, 200, { 'set-cookie': cookie });
   }
 
+  if (path === '/forgot' && method === 'POST') {
+    const b = await body();
+    const mail = str(b.mail, 120, { required: true, name: 'E-posta' }).toLowerCase();
+    if (!mailOk(mail)) throw new HttpError(400, 'E-posta geçersiz.');
+    const key = `f:${req.headers.get('cf-connecting-ip') || 'ip'}`;
+    if (await tooManyAttempts(env, key)) throw new HttpError(429, 'Çok fazla istek. 15 dakika sonra tekrar deneyin.');
+    await noteFailure(env, key);
+    ctx.waitUntil(sifirlamaGonder(env, url, mail).catch((e) => console.error('Sıfırlama e-postası gönderilemedi:', e)));
+    return json({ ok: true });
+  }
+
+  if (path === '/reset' && method === 'POST') {
+    const b = await body();
+    const key = `r:${req.headers.get('cf-connecting-ip') || 'ip'}`;
+    if (await tooManyAttempts(env, key)) throw new HttpError(429, 'Çok fazla hatalı deneme. 15 dakika sonra tekrar deneyin.');
+    const pw = await hashPassword(checkPassword(b.yeni));
+    // Silerek al: aynı bağlantı aynı anda iki kez kullanılamaz
+    const t = await env.DB.prepare(
+      `DELETE FROM sifre_sifirlama WHERE token_hash = ? AND bitis > ?
+       AND user_id IN (SELECT id FROM users WHERE aktif = 1) RETURNING user_id`
+    ).bind(await sha256(String(b.anahtar || '')), now()).first();
+    if (!t) {
+      await noteFailure(env, key);
+      throw new HttpError(400, 'Bu bağlantı geçersiz veya süresi dolmuş. Yeni bir bağlantı isteyin.');
+    }
+    await env.DB.batch([
+      env.DB.prepare('UPDATE users SET pw = ? WHERE id = ?').bind(pw, t.user_id),
+      env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(t.user_id),
+      env.DB.prepare('DELETE FROM sifre_sifirlama WHERE user_id = ?').bind(t.user_id),
+      // Unutulan şifreyle yapılan denemelerin kilidini kaldır
+      env.DB.prepare("DELETE FROM login_attempts WHERE anahtar = ? OR anahtar = (SELECT 'm:' || lower(mail) FROM users WHERE id = ?)")
+        .bind(`i:${req.headers.get('cf-connecting-ip') || 'ip'}`, t.user_id),
+    ]);
+    return json({ ok: true }, 200, { 'set-cookie': sessionCookie('', 0, secure) });
+  }
+
   if (path === '/logout' && method === 'POST') {
     const token = getCookie(req, 'sid');
     if (token) await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(await sha256(token)).run();
@@ -385,6 +447,7 @@ async function api(req, env, url) {
     await env.DB.prepare('UPDATE users SET pw = ? WHERE id = ?').bind(pw, user.id).run();
     // Diğer cihazlardaki oturumları kapat, bu cihaz için yeni oturum aç
     await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id).run();
+    await env.DB.prepare('DELETE FROM sifre_sifirlama WHERE user_id = ?').bind(user.id).run();
     const cookie = await createSession(env, user.id, secure);
     return json({ ok: true }, 200, { 'set-cookie': cookie });
   }
@@ -614,6 +677,7 @@ async function api(req, env, url) {
     if ('sifre' in b) {
       stmts.push(env.DB.prepare('UPDATE users SET pw = ? WHERE id = ?').bind(await hashPassword(checkPassword(b.sifre)), id));
       stmts.push(env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id));
+      stmts.push(env.DB.prepare('DELETE FROM sifre_sifirlama WHERE user_id = ?').bind(id));
     }
     if (stmts.length) await env.DB.batch(stmts);
     return json({ ok: true });
@@ -629,7 +693,7 @@ const h = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<'
 const ldJson = (o) => `<script type="application/ld+json">${JSON.stringify(o).replace(/</g, '\\u003c')}</script>`;
 const trPrice = (n) => Number(n).toLocaleString('tr-TR') + ' ₺';
 const clip = (t, n) => { const s = String(t || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1).replace(/\s+\S*$/, '') + '…' : s; };
-const APP_PAGES = { '/giris': 'Danışman girişi', '/panel': 'İlan yönetimi', '/ilanlar': 'Portföy', '/hesap': 'Hesabım', '/yonetim': 'Kullanıcılar', '/ayarlar': 'Site ayarları' };
+const APP_PAGES = { '/giris': 'Danışman girişi', '/sifre': 'Şifre sıfırlama', '/panel': 'İlan yönetimi', '/ilanlar': 'Portföy', '/hesap': 'Hesabım', '/yonetim': 'Kullanıcılar', '/ayarlar': 'Site ayarları' };
 
 async function siteSettings(env) {
   const { results } = await env.DB.prepare('SELECT k, v FROM settings').all();
@@ -728,7 +792,7 @@ async function sitemap(env, url) {
 function robotsTxt(env, url) {
   const base = baseUrl(env, url);
   const txt = isCanonicalHost(env, url)
-    ? `User-agent: *\nDisallow: /api/\nDisallow: /p/\nDisallow: /ilan/\nDisallow: /ilanlar\nDisallow: /panel\nDisallow: /giris\nDisallow: /hesap\nDisallow: /yonetim\nDisallow: /ayarlar\n\nSitemap: ${base}/sitemap.xml\n`
+    ? `User-agent: *\nDisallow: /api/\nDisallow: /p/\nDisallow: /ilan/\nDisallow: /ilanlar\nDisallow: /panel\nDisallow: /giris\nDisallow: /sifre\nDisallow: /hesap\nDisallow: /yonetim\nDisallow: /ayarlar\n\nSitemap: ${base}/sitemap.xml\n`
     : 'User-agent: *\nDisallow: /\n';
   return new Response(txt, { headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600' } });
 }
@@ -761,10 +825,10 @@ async function serveImage(req, env, url) {
 }
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const url = new URL(req.url);
     try {
-      if (url.pathname.startsWith('/api/')) return await api(req, env, url);
+      if (url.pathname.startsWith('/api/')) return await api(req, env, url, ctx);
       if (url.pathname.startsWith('/img/')) return await serveImage(req, env, url);
       // www → ana alan adı
       if (url.hostname.startsWith('www.')) {
